@@ -1,10 +1,11 @@
 """SignQueue core: ASL transcript -> intent -> queue ticket.
 
-Real transcription uses the documented Sign-Speak legacy REST API:
-  POST https://api.sign-speak.com/recognize-sign
-  header X-api-key, JSON {payload: base64 video, single_recognition_mode,
-  request_class: BLOCKING, model: iris.5.glance, hint}
-Docs: https://app.theneo.io/sign-speak/sign-speak-api/api-specifications/restful-asl-recognition.md
+Real transcription uses the official Sign-Speak v1 API:
+  POST https://api.sign-speak.com/v1/sign/translations
+  Authorization: Bearer <key>, JSON {model: iris.5.glance,
+  input: {data: base64 video, mime_type}, hint, response_format: json}
+  then poll GET /v1/sign/translations/{id} until completed.
+Docs: https://docs.sign-speak.com/api-reference/sign/translate-a-sign-language-video-to-text
 The API key is read server-side from SIGNSPEAK_API_KEY and never sent to
 the browser. Without a key the app runs in clearly-labelled mock mode.
 """
@@ -16,6 +17,7 @@ import math
 import os
 import re
 import urllib.error
+import time
 import urllib.request
 from dataclasses import dataclass, field
 
@@ -156,57 +158,78 @@ def _extract_prediction(data) -> tuple[str, float | None]:
 
 
 class SignSpeakTranscriber:
-    """Sign-Speak IRIS 5 via documented legacy REST /recognize-sign."""
+    """Sign-Speak IRIS 5 via official v1 POST /v1/sign/translations."""
     mode = "signspeak-iris5"
-    DEFAULT_ENDPOINT = "https://api.sign-speak.com/recognize-sign"
+    DEFAULT_ENDPOINT = "https://api.sign-speak.com/v1/sign/translations"
     HINT = ("Public service queue kiosk. The signer states one request, "
             "for example renewing a driver license, paying a bill, "
             "booking an appointment, or asking for a document.")
 
     def __init__(self, api_key: str | None = None, model: str | None = None,
-                 endpoint: str | None = None, timeout: float = 180.0):
+                 endpoint: str | None = None, timeout: float = 180.0,
+                 poll_interval: float = 2.0):
         self.api_key = api_key or os.environ.get("SIGNSPEAK_API_KEY") \
             or os.environ.get("SIGN_SPEAK_API_KEY")
         self.model = model or os.environ.get("SIGNSPEAK_MODEL", "iris.5.glance")
         self.endpoint = endpoint or os.environ.get(
             "SIGNSPEAK_ENDPOINT", self.DEFAULT_ENDPOINT)
         self.timeout = timeout
+        self.poll_interval = poll_interval
 
     @property
     def configured(self) -> bool:
         return bool(self.api_key)
 
-    def build_payload(self, video_bytes: bytes) -> dict:
+    def build_payload(self, video_bytes: bytes, mime_type: str = "video/webm") -> dict:
         if not video_bytes:
             raise ValueError("empty video")
         return {
-            "payload": base64.b64encode(video_bytes).decode("ascii"),
-            "single_recognition_mode": True,
-            "request_class": "BLOCKING",
             "model": self.model,
+            "input": {"data": base64.b64encode(video_bytes).decode("ascii"),
+                      "mime_type": mime_type},
             "hint": self.HINT,
+            "response_format": "json",
         }
 
-    def transcribe_bytes(self, video_bytes: bytes) -> dict:
-        if not self.api_key:
-            raise RuntimeError("SIGNSPEAK_API_KEY not set on the server")
-        body = json.dumps(self.build_payload(video_bytes)).encode()
+    def _request(self, method: str, url: str, payload: dict | None = None) -> dict:
+        body = json.dumps(payload).encode() if payload is not None else None
         req = urllib.request.Request(
-            self.endpoint, data=body, method="POST",
-            headers={"X-api-key": self.api_key,
+            url, data=body, method=method,
+            headers={"Authorization": f"Bearer {self.api_key}",
                      "Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                data = json.loads(resp.read().decode())
+                return json.loads(resp.read().decode())
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="replace")[:300]
             raise RuntimeError(f"Sign-Speak API HTTP {e.code}: {detail}") from e
-        text, confidence = _extract_prediction(data)
+
+    def transcribe_bytes(self, video_bytes: bytes, mime_type: str = "video/webm") -> dict:
+        if not self.api_key:
+            raise RuntimeError("SIGNSPEAK_API_KEY not set on the server")
+        data = self._request("POST", self.endpoint,
+                             self.build_payload(video_bytes, mime_type))
+        deadline = time.monotonic() + self.timeout
+        while data.get("status") in ("queued", "in_progress"):
+            tid = data.get("id")
+            if not tid:
+                raise RuntimeError(f"Sign-Speak queued without id: {str(data)[:300]}")
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Sign-Speak translation timed out while polling")
+            time.sleep(self.poll_interval)
+            data = self._request("GET", f"{self.endpoint}/{tid}")
+        if data.get("status") in ("failed", "canceled"):
+            raise RuntimeError(f"Sign-Speak translation {data['status']}: {str(data.get('error'))[:300]}")
+        text = (data.get("text") or "").strip()
+        if not text:
+            text, _ = _extract_prediction(data)
         if not text:
             raise RuntimeError(f"Sign-Speak returned no prediction: {str(data)[:300]}")
-        return {"text": text, "mode": self.mode, "model": self.model,
-                "confidence": confidence}
+        return {"text": text, "mode": self.mode,
+                "model": data.get("model") or self.model,
+                "confidence": data.get("confidence")}
 
     def transcribe(self, video_path: str) -> dict:
+        mime = "video/mp4" if video_path.lower().endswith(".mp4") else "video/webm"
         with open(video_path, "rb") as fh:
-            return self.transcribe_bytes(fh.read())
+            return self.transcribe_bytes(fh.read(), mime)

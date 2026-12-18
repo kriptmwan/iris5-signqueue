@@ -52,11 +52,11 @@ def test_mock_and_real_adapter_guards():
 def test_real_payload_matches_documented_api():
     adapter = SignSpeakTranscriber(api_key="test-key-not-real")
     payload = adapter.build_payload(b"fake-video-bytes")
-    assert payload["payload"] == base64.b64encode(b"fake-video-bytes").decode()
-    assert payload["single_recognition_mode"] is True
-    assert payload["request_class"] == "BLOCKING"
+    assert payload["input"]["data"] == base64.b64encode(b"fake-video-bytes").decode()
+    assert payload["input"]["mime_type"] == "video/webm"
+    assert payload["response_format"] == "json"
     assert payload["model"] == "iris.5.glance"
-    assert adapter.endpoint == "https://api.sign-speak.com/recognize-sign"
+    assert adapter.endpoint == "https://api.sign-speak.com/v1/sign/translations"
 
 
 def test_prediction_extraction_shapes():
@@ -67,6 +67,21 @@ def test_prediction_extraction_shapes():
     assert conf is not None and 0.79 < conf < 0.81  # exp(-0.2231) ~= 0.80
     text2, _ = _extract_prediction({"prediction": "pay the bill"})
     assert text2 == "pay the bill"
+
+
+def test_v1_polling_bearer_flow():
+    adapter = SignSpeakTranscriber(api_key="test-key-not-real", poll_interval=0)
+    calls = []
+    def fake(method, url, payload=None):
+        calls.append((method, url))
+        if method == "POST":
+            return {"status": "queued", "id": "slrtx_123"}
+        return {"status": "completed", "text": "pay the bill",
+                "confidence": 0.9, "model": "iris.5.glance"}
+    adapter._request = fake
+    out = adapter.transcribe_bytes(b"fake-video-bytes")
+    assert out["text"] == "pay the bill" and out["confidence"] == 0.9
+    assert calls[1] == ("GET", "https://api.sign-speak.com/v1/sign/translations/slrtx_123")
 
 
 if __name__ == "__main__":

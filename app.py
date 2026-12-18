@@ -5,7 +5,7 @@
 
 Real mode: set SIGNSPEAK_API_KEY on the server. The browser records a
 short webcam clip and posts it to /api/recognize; the server calls
-Sign-Speak IRIS 5 (/recognize-sign, model iris.5.glance) and returns the
+Sign-Speak IRIS 5 (/v1/sign/translations, model iris.5.glance) and returns the
 English transcript for the signer to confirm/edit before a ticket is
 issued. The API key never reaches the browser.
 Without a key the UI runs in clearly-labelled mock mode (typed text),

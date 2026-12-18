@@ -14,8 +14,8 @@ sent to the wrong counter.
 - Browser records a ≤15 s webcam clip (`getUserMedia` + `MediaRecorder`).
 - The clip is posted to this app's server (`POST /api/recognize`), which
   calls the documented Sign-Speak REST endpoint
-  `POST https://api.sign-speak.com/recognize-sign` with header
-  `X-api-key`, JSON `{payload: <base64 video>,
+  `POST https://api.sign-speak.com/v1/sign/translations` with header
+  `Bearer`, JSON `{payload: <base64 video>,
   single_recognition_mode: true, request_class: "BLOCKING",
   model: "iris.5.glance", hint: <kiosk context>}`.
   Docs: https://app.theneo.io/sign-speak/sign-speak-api/api-specifications/restful-asl-recognition.md
